@@ -26,7 +26,11 @@ tauri-plugin-dialog = "2.7.1"
 tauri-plugin-fs = "2.5.1"
 tauri-plugin-http = "2"
 chrono = "0.4"
-keyring = "3"
+# v3 ships no platform backend by default — without these the crate falls
+# back to a mock keystore that forgets everything between Entry::new calls,
+# which is exactly the "还没有配置同步" bug. windows-native = Credential
+# Manager, apple-native = Keychain, linux-native = kernel keyutils (no DBus).
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 base64 = "0.22"
 urlencoding = "2"

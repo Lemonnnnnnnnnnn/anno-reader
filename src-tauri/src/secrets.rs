@@ -64,3 +64,26 @@ pub fn read_token() -> Result<String, String> {
             other => format!("Cannot read token: {}", other),
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Guards against silently regressing to the mock keystore: with no
+    /// platform feature enabled, two `Entry::new` calls give two independent
+    /// in-memory stores, so a save-then-read finds nothing (the v0.6.0 bug).
+    #[test]
+    fn round_trips_through_the_os_credential_store() {
+        let token = format!("github_pat_test_{}", std::process::id());
+        tauri::async_runtime::block_on(secrets_set_github_token(token.clone())).expect("set_password");
+        assert!(tauri::async_runtime::block_on(secrets_has_github_token()).expect("has"));
+        assert_eq!(read_token().expect("read"), token);
+        let hint = tauri::async_runtime::block_on(secrets_github_token_hint())
+            .expect("hint")
+            .expect("hint value");
+        assert!(hint.starts_with("····"));
+        assert!(!hint.contains(&token));
+        tauri::async_runtime::block_on(secrets_clear_github_token()).expect("clear");
+        assert!(!tauri::async_runtime::block_on(secrets_has_github_token()).expect("has after clear"));
+    }
+}
