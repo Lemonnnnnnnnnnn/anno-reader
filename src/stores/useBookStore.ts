@@ -53,6 +53,8 @@ export interface Highlight {
   text: string;
   color: string;
   createdAt: number;
+  /** Epoch ms of the last colour change; absent on never-edited highlights. */
+  updatedAt?: number;
 }
 
 export interface ChapterSummary {
@@ -200,7 +202,8 @@ export const useBookStore = create<BookStore>((set) => ({
   updateHighlight: (highlightId, updates) =>
     set((state) => ({
       highlights: state.highlights.map((h) =>
-        h.id === highlightId ? { ...h, ...updates } : h
+        // Stamping updatedAt is what lets sync see a colour change at all.
+        h.id === highlightId ? { ...h, ...updates, updatedAt: Date.now() } : h
       ),
     })),
 

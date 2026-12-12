@@ -43,9 +43,12 @@ dependencies = [
 
 [[package]]
 name = "anno-reader"
-version = "0.5.10"
+version = "0.6.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "keyring",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tauri",
@@ -54,6 +57,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-http",
  "tauri-plugin-opener",
+ "urlencoding",
 ]
 
 [[package]]
@@ -1979,6 +1983,16 @@ dependencies = [
  "bitflags 2.11.1",
  "serde",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "keyring"
+version = "3.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eebcc3aff044e5944a8fbaf69eb277d11986064cba30c468730e8b9909fb551c"
+dependencies = [
+ "log",
+ "zeroize",
 ]
 
 [[package]]
@@ -4515,6 +4529,12 @@ dependencies = [
  "serde",
  "serde_derive",
 ]
+
+[[package]]
+name = "urlencoding"
+version = "2.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "urlpattern"

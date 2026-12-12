@@ -17,6 +17,7 @@ Domain-specific modules for EPUB processing. Each module has barrel export (`ind
 | `fonts/` | 4 | Extract + inject fonts (custom, epubix doesn't do this) |
 | `selection.ts` | 1 | Text selection detection (injected iframe script) |
 | `ai/` | 8 | AI translation: providers, prompts, context, caching |
+| `sync/` | 9 | GitHub REST sync: record model, engine (pull→push), local adapter, tombstones, scheduler (see GITHUB SYNC below) |
 
 ## CONVENTIONS
 
@@ -48,6 +49,33 @@ Domain-specific modules for EPUB processing. Each module has barrel export (`ind
 | AI providers | `ai/providers/` | OpenAI-compatible backends |
 | AI prompts | `ai/prompts.ts` | Template rendering |
 | AI context | `ai/context.ts` | Surrounding text extraction |
+| Run one sync | `sync/engine.ts` | `runSync(deps)` — pull changed record files, push pending lines + books |
+| Record format | `sync/records.ts` | `RecordLine {t,id,u,d,c}`, parse/encode/mergeFile |
+| Local files ↔ records | `sync/local.ts` | `createLocalStore(fs, dataDir, state)` — scan/apply per table |
+| Deletion tracking | `sync/deletions.ts` | `trackWrite()` hooks in every persistence `save*`; tombstones |
+| When to sync | `sync/scheduler.ts` + `hooks/useSync.ts` | startup / interval / 8s after a write / on window close |
+| GitHub HTTP | `sync/github.ts` → `src-tauri/src/github.rs` | Token stays in OS credential store; webview never sees it |
+
+## GITHUB SYNC
+
+Replaced the old `git` CLI sync (deleted: `src-tauri/src/git.rs`, `lib/git/`, `useGitSyncStore`). Modelled on Chronus's `server/sync/`.
+
+- **Repo layout**: `records/<device>/<YYYY-MM>.jsonl` (one JSON line per record), `books/<bookId>/book.{epub,pdf,web.json}` (immutable blobs, reconciled by git blob sha). Each device writes only its own namespace → no push collisions.
+- **Tables** (`sync/records.ts`): notes, highlights, summaries (per-book arrays), progress (per-book object), bookshelf (entries), conversations (chat), ai_config (whole file, **api keys stripped**). Key = `id`, newest `u` wins; equal `u` keeps local.
+- **Watermark**: `state.pushedAt`; records with `u > pushedAt` are pending. First sync (`pushedAt === 0`) pushes everything — that is the seed/migration, there is no separate import step.
+- **Deletions are records** (`d=1`). Live files hold only live items, so every persistence `save*` calls `trackWrite(path, ids)` which diffs against the previous id set and records a tombstone (`sync/tombstones.ts`). Tombstones from the remote are marked `remote` and never re-pushed; kept 30 days locally.
+- **Device state** (`sync/state.ts`) lives in `appLocalDataDir/sync-state.json` — never inside the data directory.
+- **Token**: fine-grained PAT in the OS credential store via `keyring` crate (`src-tauri/src/secrets.rs`). Must point at a **private** repo; validated on save via `github_repo`.
+- **Triggers** (`hooks/useSync.ts`, mounted once in App): 10s after launch, every N min (default 15), 8s after any local write (`notifySync()` from `trackWrite`), and a flush on window close (Rust intercepts `CloseRequested`, emits `sync://flush-requested`, frontend syncs then invokes `shutdown_ack`; Rust exits anyway after 5s).
+- **Tests**: `sync/__tests__/engine.test.ts` runs two in-memory devices against one `FakeGitHub` — read it before touching merge semantics.
+
+### Sync anti-patterns
+
+- **DO NOT** write to `records/<other-device>/…` — only your own `state.device` namespace.
+- **DO NOT** add a synced JSON file without wiring `trackWrite()` into its save function; deletions would silently stop propagating.
+- **DO NOT** debounce in `lib/sync/notify.ts` — the scheduler owns the single debounce.
+- **DO NOT** read the token in the webview; HTTP goes through the Rust commands in `src-tauri/src/github.rs`.
+- Progress autosave uses `trackWrite(..., { notify: false })` — it must not trigger a sync on every scroll.
 
 ## ANTI-PATTERNS
 

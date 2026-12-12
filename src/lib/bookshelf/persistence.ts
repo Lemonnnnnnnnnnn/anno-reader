@@ -13,6 +13,7 @@ import {
   remove,
 } from "@tauri-apps/plugin-fs";
 import { readConfig } from "@/lib/storage/config";
+import { tombstoneEntryDir, trackWrite } from "@/lib/sync/deletions";
 import type { BookshelfEntry, BookshelfData } from "./types";
 
 /** Filename for bookshelf index */
@@ -100,6 +101,7 @@ export async function saveBookshelf(entries: BookshelfEntry[]): Promise<void> {
   }
 
   const filePath = await getBookshelfPath();
+  await trackWrite(filePath, entries.map((e) => e.id));
   const data: BookshelfData = { entries };
   const json = JSON.stringify(data, null, 2);
   await writeTextFile(filePath, json);
@@ -149,6 +151,9 @@ export async function removeEntry(
     const entryDir = await getEntryDir(entryId);
     const dirExists = await exists(entryDir);
     if (dirExists) {
+      // The notes/progress in there are about to vanish without a write;
+      // record their deletion before the directory goes.
+      await tombstoneEntryDir(entryDir);
       await remove(entryDir, { recursive: true });
     }
   }

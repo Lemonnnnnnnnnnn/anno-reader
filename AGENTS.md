@@ -51,7 +51,9 @@ anno-reader/
 | AI config page | `src/pages/AIConfigPage/` | Provider setup and prompt config UI |
 | AI translation panel | `src/components/AITranslationPanel/` | Floating panel shown on text selection |
 | Global state | `src/stores/useBookStore.ts` | Zustand store |
-| Rust commands | `src-tauri/src/lib.rs` | Register new commands here |
+| GitHub sync | `src/lib/sync/` | Record-level sync over GitHub REST; see `src/lib/AGENTS.md` → GITHUB SYNC |
+| Sync triggers | `src/hooks/useSync.ts` | Startup / interval / after writes / on close |
+| Rust commands | `src-tauri/src/lib.rs` | Register new commands here (`github.rs` HTTP, `secrets.rs` token) |
 | Tauri permissions | `src-tauri/capabilities/default.json` | Add plugin permissions |
 
 ## BOOTSTRAP FLOW
@@ -70,6 +72,7 @@ main.rs → lib.rs::run() → Tauri window (1200×800)
 - **EPUB rendering**: iframe srcdoc for CSS isolation
 - **Iframe communication**: `window.parent.postMessage` pattern
 - **Persistence**: JSON files via Tauri fs plugin
+- **Sync**: GitHub REST API, per-device `records/<device>/*.jsonl`, token in OS credential store (never in webview)
 - **Styling**: Tailwind CSS with centralized design tokens
 - **Design tokens**: Defined in `tailwind.config.ts` (colors, fonts)
 - **Shared primitives**: `src/components/primitives/` (Button, TextArea, Icon, ErrorBanner)

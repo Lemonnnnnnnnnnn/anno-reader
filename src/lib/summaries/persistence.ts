@@ -11,6 +11,7 @@ import {
   exists,
   remove,
 } from "@tauri-apps/plugin-fs";
+import { trackWrite } from "@/lib/sync/deletions";
 import { getAnnotationsDir } from "@/lib/bookshelf/persistence";
 import type { SummaryData } from "./types";
 
@@ -30,6 +31,7 @@ export async function saveSummariesToFile(
   summaries: SummaryData[],
 ): Promise<void> {
   const filePath = await getSummariesFilePath(entryId);
+  await trackWrite(filePath, summaries.map((s) => s.id));
   const json = JSON.stringify(summaries, null, 2);
   await writeTextFile(filePath, json);
 }
@@ -63,6 +65,7 @@ export async function deleteSummariesFile(entryId: string): Promise<void> {
   const filePath = await getSummariesFilePath(entryId);
   const fileExists = await exists(filePath);
   if (fileExists) {
+    await trackWrite(filePath, []);
     await remove(filePath);
   }
 }

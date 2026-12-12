@@ -19,9 +19,10 @@ export interface ProxyConfig {
   port: string;
 }
 
-/** Git auto-sync settings for periodic backups. */
-export interface GitSyncConfig {
-  autoSyncEnabled: boolean;
+/** GitHub sync settings. `repo` is "owner/repo" of the private data repository. */
+export interface SyncConfig {
+  repo: string;
+  autoEnabled: boolean;
   intervalMinutes: number;
 }
 
@@ -29,7 +30,13 @@ export interface GitSyncConfig {
 export interface AppConfig {
   dataDir: string;
   proxy: ProxyConfig;
-  gitSync: GitSyncConfig;
+  sync: SyncConfig;
+}
+
+/** @deprecated Pre-REST sync section; migrated into `sync` on read. Kept for the type-level migration only. */
+export interface LegacyGitSyncConfig {
+  autoSyncEnabled?: boolean;
+  intervalMinutes?: number;
 }
 
 /** Allowed range for auto-sync interval in minutes. */
@@ -44,20 +51,32 @@ export const DEFAULT_CONFIG: AppConfig = {
     address: "",
     port: "",
   },
-  gitSync: {
-    autoSyncEnabled: false,
-    intervalMinutes: 30,
+  sync: {
+    repo: "",
+    autoEnabled: true,
+    intervalMinutes: 15,
   },
 };
+
+/** Default auto-sync cadence when nothing is configured (same as Chronus). */
+export const DEFAULT_SYNC_INTERVAL_MINUTES = 15;
 
 /** Configuration filename within appLocalDataDir */
 const CONFIG_FILE = "config.json";
 
 /**
- * Sanitize the gitSync section parsed from JSON. Fields coming from disk are
- * untrusted — the interval must be an integer within the allowed range.
+ * Sanitize the sync section parsed from JSON. Fields coming from disk are
+ * untrusted — the interval must be an integer within the allowed range and
+ * the repo slug must look like owner/repo (or be empty).
+ *
+ * `legacy` is the pre-REST `gitSync` section; its toggle and interval carry
+ * over so a user who had periodic backups off (or at a custom cadence) keeps
+ * that after upgrading.
  */
-export function sanitizeGitSync(parsed: Partial<GitSyncConfig> = {}): GitSyncConfig {
+export function sanitizeSync(
+  parsed: Partial<SyncConfig> = {},
+  legacy: Partial<LegacyGitSyncConfig> = {},
+): SyncConfig {
   const interval = parsed.intervalMinutes;
   const intervalMinutes =
     typeof interval === "number" &&
@@ -65,11 +84,17 @@ export function sanitizeGitSync(parsed: Partial<GitSyncConfig> = {}): GitSyncCon
     interval >= MIN_INTERVAL_MINUTES &&
     interval <= MAX_INTERVAL_MINUTES
       ? interval
-      : DEFAULT_CONFIG.gitSync.intervalMinutes;
+      : DEFAULT_CONFIG.sync.intervalMinutes;
 
   return {
-    autoSyncEnabled: parsed.autoSyncEnabled === true,
-    intervalMinutes,
+    repo: typeof parsed.repo === "string" ? parsed.repo.trim() : "",
+    // Only honour the legacy toggle when the new one was never written.
+    autoEnabled:
+      typeof parsed.autoEnabled === "boolean"
+        ? parsed.autoEnabled
+        : legacy.autoSyncEnabled === true,
+    intervalMinutes:
+      typeof interval === "number" ? intervalMinutes : (legacy.intervalMinutes ?? intervalMinutes),
   };
 }
 
@@ -90,12 +115,12 @@ export async function readConfig(): Promise<AppConfig | null> {
 
   const json = await readTextFile(configPath);
   try {
-    const parsed = JSON.parse(json) as Partial<AppConfig>;
+    const parsed = JSON.parse(json) as Partial<AppConfig> & { gitSync?: Partial<LegacyGitSyncConfig> };
     return {
       ...DEFAULT_CONFIG,
       ...parsed,
       proxy: { ...DEFAULT_CONFIG.proxy, ...parsed.proxy },
-      gitSync: sanitizeGitSync(parsed.gitSync),
+      sync: sanitizeSync(parsed.sync, parsed.gitSync ?? {}),
     };
   } catch {
     return null;

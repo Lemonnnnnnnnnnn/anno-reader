@@ -11,6 +11,7 @@ import {
   mkdir,
   exists,
 } from "@tauri-apps/plugin-fs";
+import { trackWrite } from "@/lib/sync/deletions";
 import { readConfig } from "@/lib/storage/config";
 import type { ChatConversation } from "./types";
 
@@ -87,6 +88,7 @@ export async function saveConversations(
   conversations: ChatConversation[],
 ): Promise<void> {
   const filePath = await getConversationsPath();
+  await trackWrite(filePath, conversations.map((c) => c.id));
   const json = JSON.stringify(conversations, null, 2);
   await writeTextFile(filePath, json);
 }

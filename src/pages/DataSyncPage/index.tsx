@@ -1,9 +1,10 @@
 /**
  * DataSyncPage component.
  *
- * Settings sub-page for Data Directory management and Git Sync.
- * Displays current data directory path with switch option,
- * and git sync controls when a git repo is detected.
+ * Settings sub-page for the data directory and GitHub sync: save the token,
+ * see sync status, sync now, manage the automatic cadence. It only displays
+ * and triggers — the token lives in the OS credential store and the page
+ * never sees more than its last four characters.
  */
 
 import { useState, useEffect, useCallback } from "react";
@@ -12,11 +13,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft,
   Folder,
-  GitBranch,
   RefreshCw,
-  Check,
   AlertCircle,
   Loader2,
+  KeyRound,
+  Link2Off,
 } from "lucide-react";
 import { Button, ErrorBanner } from "@/components/primitives";
 import { Toggle } from "@/components/primitives/Toggle";
@@ -28,13 +29,38 @@ import {
   MIN_INTERVAL_MINUTES,
   MAX_INTERVAL_MINUTES,
 } from "@/lib/storage/config";
-import { getGitStatus } from "@/lib/git";
-import type { GitStatus } from "@/lib/git";
-import { useGitSyncStore } from "@/stores/useGitSyncStore";
+import { parseRepoSlug } from "@/lib/sync/github";
+import { useSyncStore } from "@/stores/useSyncStore";
 
-/** Format a sync timestamp as a short local time for status lines. */
-function formatSyncTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString();
+const TOKEN_HELP_URL = "https://github.com/settings/personal-access-tokens/new";
+
+const inputClass =
+  "w-full px-2 py-1.5 text-sm font-sans bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-md outline-none focus:border-accent dark:focus:border-accent-dark text-text dark:text-text-dark disabled:opacity-50 disabled:cursor-not-allowed";
+
+const labelClass =
+  "text-xs font-sans text-text-secondary dark:text-text-secondary-dark";
+
+/** Relative time for status lines; absolute time in the tooltip. */
+function formatAgo(ts: number | null): string {
+  if (ts === null) return "从未";
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return new Date(ts).toLocaleString();
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-baseline gap-2 text-sm font-sans min-w-0">
+      <span className="text-text-muted dark:text-text-muted-dark shrink-0 w-16">
+        {label}
+      </span>
+      <span className="text-text dark:text-text-dark truncate flex-1 min-w-0">
+        {children}
+      </span>
+    </div>
+  );
 }
 
 export function DataSyncPage() {
@@ -43,58 +69,42 @@ export function DataSyncPage() {
   // Data directory state
   const [dataDir, setDataDir] = useState<string>("");
   const [switching, setSwitching] = useState(false);
-
-  // Git state
-  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
-  const [loadingGit, setLoadingGit] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Git sync store — shared by manual and auto sync
-  const autoSyncEnabled = useGitSyncStore((s) => s.autoSyncEnabled);
-  const intervalMinutes = useGitSyncStore((s) => s.intervalMinutes);
-  const setAutoSyncEnabled = useGitSyncStore((s) => s.setAutoSyncEnabled);
-  const setIntervalMinutes = useGitSyncStore((s) => s.setIntervalMinutes);
-  const runSync = useGitSyncStore((s) => s.runSync);
-  const isSyncing = useGitSyncStore((s) => s.isSyncing);
-  const lastSyncAt = useGitSyncStore((s) => s.lastSyncAt);
-  const lastSyncTrigger = useGitSyncStore((s) => s.lastSyncTrigger);
-  const lastAutoSyncAt = useGitSyncStore((s) => s.lastAutoSyncAt);
-  const lastSyncSuccess = useGitSyncStore((s) => s.lastSyncSuccess);
-  const lastSyncMessage = useGitSyncStore((s) => s.lastSyncMessage);
-  const lastSyncConflicts = useGitSyncStore((s) => s.lastSyncConflicts);
+  // Token / repo form
+  const [repoInput, setRepoInput] = useState<string>("");
+  const [tokenInput, setTokenInput] = useState<string>("");
+  const [saving, setSaving] = useState(false);
+  const [intervalInput, setIntervalInput] = useState<string>("");
 
-  // Interval field — kept as raw text while editing, committed on blur
-  const [intervalInput, setIntervalInput] = useState<string>(() =>
-    String(intervalMinutes),
-  );
+  const repoSlug = useSyncStore((s) => s.repoSlug);
+  const autoEnabled = useSyncStore((s) => s.autoEnabled);
+  const intervalMinutes = useSyncStore((s) => s.intervalMinutes);
+  const configured = useSyncStore((s) => s.configured);
+  const hint = useSyncStore((s) => s.hint);
+  const device = useSyncStore((s) => s.device);
+  const busy = useSyncStore((s) => s.busy);
+  const dirty = useSyncStore((s) => s.dirty);
+  const lastSyncAt = useSyncStore((s) => s.lastSyncAt);
+  const lastReport = useSyncStore((s) => s.lastReport);
+  const lastError = useSyncStore((s) => s.lastError);
+  const setRepoSlug = useSyncStore((s) => s.setRepoSlug);
+  const setAutoEnabled = useSyncStore((s) => s.setAutoEnabled);
+  const setIntervalMinutes = useSyncStore((s) => s.setIntervalMinutes);
+  const saveToken = useSyncStore((s) => s.saveToken);
+  const clearToken = useSyncStore((s) => s.clearToken);
+  const runSync = useSyncStore((s) => s.runSync);
+
   useEffect(() => {
+    setRepoInput(repoSlug);
     setIntervalInput(String(intervalMinutes));
-  }, [intervalMinutes]);
+  }, [repoSlug, intervalMinutes]);
 
   // Load current config
   useEffect(() => {
     readConfig().then((config) => {
-      if (config) {
-        setDataDir(config.dataDir);
-        loadGitStatus(config.dataDir);
-      }
+      if (config) setDataDir(config.dataDir);
     });
-  }, []);
-
-  // Load git status
-  const loadGitStatus = useCallback(async (dir: string) => {
-    setLoadingGit(true);
-    setError(null);
-    try {
-      const status = await getGitStatus(dir);
-      setGitStatus(status);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to check git status",
-      );
-    } finally {
-      setLoadingGit(false);
-    }
   }, []);
 
   // Switch data directory
@@ -132,16 +142,49 @@ export function DataSyncPage() {
     }
   }, []);
 
-  // Run git sync (manual trigger — the store guards against concurrent runs)
+  // Commit the repo slug when the field is blurred; an invalid value reverts.
+  const handleRepoBlur = useCallback(() => {
+    const trimmed = repoInput.trim();
+    const slug = parseRepoSlug(trimmed);
+    if (trimmed === "" || slug) {
+      const canonical = slug ? `${slug.owner}/${slug.repo}` : "";
+      setRepoSlug(canonical);
+      setRepoInput(canonical);
+    } else {
+      setRepoInput(repoSlug);
+      setError("仓库格式应为 owner/repo");
+    }
+  }, [repoInput, repoSlug, setRepoSlug]);
+
+  const handleSaveToken = useCallback(async () => {
+    setError(null);
+    setSaving(true);
+    try {
+      await saveToken(tokenInput);
+      setTokenInput("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "令牌保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }, [saveToken, tokenInput]);
+
+  const handleClearToken = useCallback(async () => {
+    setError(null);
+    try {
+      await clearToken();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "无法移除令牌");
+    }
+  }, [clearToken]);
+
   const handleSync = useCallback(async () => {
     setError(null);
-    const result = await runSync("manual");
-
-    // Refresh ahead/behind/dirty indicators after a successful sync
-    if (result?.success && dataDir) {
-      await loadGitStatus(dataDir);
+    const report = await runSync("manual");
+    if (report === null && useSyncStore.getState().lastError) {
+      setError(useSyncStore.getState().lastError?.message ?? "同步失败");
     }
-  }, [runSync, dataDir, loadGitStatus]);
+  }, [runSync]);
 
   // Commit the interval field on blur; invalid input reverts to the
   // persisted value.
@@ -152,18 +195,14 @@ export function DataSyncPage() {
       parsed >= MIN_INTERVAL_MINUTES &&
       parsed <= MAX_INTERVAL_MINUTES
     ) {
-      if (parsed !== intervalMinutes) {
-        setIntervalMinutes(parsed);
-      }
+      if (parsed !== intervalMinutes) setIntervalMinutes(parsed);
     } else {
       setIntervalInput(String(intervalMinutes));
     }
   }, [intervalInput, intervalMinutes, setIntervalMinutes]);
 
-  // Refresh git status
-  const handleRefresh = useCallback(() => {
-    loadGitStatus(dataDir);
-  }, [dataDir, loadGitStatus]);
+  const slugValid = parseRepoSlug(repoInput) !== null;
+  const canSave = slugValid && tokenInput.trim().length > 0 && !saving;
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-bg dark:bg-bg-dark text-text dark:text-text-dark font-serif">
@@ -218,212 +257,172 @@ export function DataSyncPage() {
             </p>
           </section>
 
-          {/* Git Sync Section */}
+          {/* GitHub Sync Section */}
           <section className="flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-text-secondary dark:text-text-secondary-dark uppercase tracking-wider m-0">
-                Git Sync
-              </h2>
-              <Button
-                variant="icon"
-                onClick={handleRefresh}
-                disabled={loadingGit}
-                aria-label="Refresh git status"
-              >
-                <RefreshCw
-                  size={16}
-                  className={loadingGit ? "animate-spin" : ""}
+            <h2 className="text-sm font-semibold text-text-secondary dark:text-text-secondary-dark uppercase tracking-wider m-0">
+              GitHub 同步
+            </h2>
+
+            {/* Repository */}
+            <div className="p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md flex flex-col gap-3">
+              <label className="flex flex-col gap-1">
+                <span className={labelClass}>数据仓库（私有）</span>
+                <input
+                  type="text"
+                  value={repoInput}
+                  onChange={(e) => setRepoInput(e.target.value)}
+                  onBlur={handleRepoBlur}
+                  placeholder="owner/repo"
+                  disabled={configured}
+                  className={inputClass}
                 />
-              </Button>
+              </label>
+              <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
+                阅读记录、批注和书文件经一个 GitHub 私有仓库在设备间同步。
+                每台设备只写自己的文件，按记录合并，不会互相覆盖。
+              </p>
             </div>
 
-            {/* Git status card */}
-            <div className="p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md">
-              {loadingGit ? (
-                <div className="flex items-center gap-2 text-text-muted dark:text-text-muted-dark">
-                  <Loader2 size={16} className="animate-spin" />
-                  <span className="text-sm font-sans">
-                    Checking git status...
-                  </span>
-                </div>
-              ) : !gitStatus?.is_repo ? (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center gap-2 text-text-muted dark:text-text-muted-dark">
-                    <GitBranch size={16} />
-                    <span className="text-sm font-sans">
-                      Not a git repository
-                    </span>
-                  </div>
-                  <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
-                    Initialize a git repo in your data directory to enable sync.
-                  </p>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {/* Remote & Branch */}
-                  <div className="flex flex-col gap-1">
-                    {gitStatus.remote && (
-                      <div className="flex items-center gap-2 text-sm font-sans">
-                        <span className="text-text-muted dark:text-text-muted-dark">
-                          Remote:
-                        </span>
-                        <span className="text-text dark:text-text-dark truncate">
-                          {gitStatus.remote}
-                        </span>
-                        {gitStatus.remote_protocol && (
-                          <span className="text-xs px-1.5 py-0.5 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded">
-                            {gitStatus.remote_protocol}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {gitStatus.branch && (
-                      <div className="flex items-center gap-2 text-sm font-sans">
-                        <GitBranch
-                          size={14}
-                          className="text-text-muted dark:text-text-muted-dark"
-                        />
-                        <span className="text-text dark:text-text-dark">
-                          {gitStatus.branch}
-                        </span>
-                        {gitStatus.ahead > 0 && (
-                          <span className="text-xs px-1.5 py-0.5 bg-accent/10 dark:bg-accent-dark/10 text-accent dark:text-accent-dark rounded">
-                            {gitStatus.ahead} ahead
-                          </span>
-                        )}
-                        {gitStatus.behind > 0 && (
-                          <span className="text-xs px-1.5 py-0.5 bg-warning/10 dark:bg-warning-dark/10 text-warning dark:text-warning-dark rounded">
-                            {gitStatus.behind} behind
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Changes indicator */}
-                  {gitStatus.has_changes && (
-                    <div className="flex items-center gap-2 text-xs text-text-muted dark:text-text-muted-dark">
-                      <div className="w-2 h-2 rounded-full bg-warning dark:bg-warning-dark" />
-                      Uncommitted changes
+            {/* Token — setup when not configured */}
+            {!configured ? (
+              <div className="p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md flex flex-col gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className={labelClass}>访问令牌</span>
+                  <input
+                    type="password"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder="github_pat_…"
+                    className={inputClass}
+                    autoComplete="off"
+                  />
+                </label>
+                <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
+                  在{" "}
+                  <a
+                    href={TOKEN_HELP_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline text-accent dark:text-accent-dark"
+                  >
+                    GitHub 创建细粒度令牌
+                  </a>
+                  ，仓库权限只选上面的数据仓库，Contents 设为 Read and
+                  write。令牌存在系统凭据管理器里，不会离开这台设备。
+                </p>
+                <Button
+                  variant="primary"
+                  onClick={handleSaveToken}
+                  disabled={!canSave}
+                  className="w-full flex items-center justify-center"
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin mr-2" />
+                      验证中…
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound size={16} className="mr-2" />
+                      保存并同步
+                    </>
+                  )}
+                </Button>
+              </div>
+            ) : (
+              <>
+                {/* Status card */}
+                <div className="p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md flex flex-col gap-2">
+                  <Row label="仓库">{repoSlug}</Row>
+                  <Row label="令牌">{hint}</Row>
+                  <Row label="设备">{device}</Row>
+                  <Row label="上次同步">{formatAgo(lastSyncAt)}</Row>
+                  {dirty && !busy && (
+                    <Row label="状态">
+                      <span className="text-warning dark:text-warning-dark">
+                        有未同步的改动，稍后自动同步
+                      </span>
+                    </Row>
+                  )}
+                  {lastReport && (
+                    <Row label="上次结果">
+                      拉取 {lastReport.pulled} 条 · 推送 {lastReport.pushed} 条
+                      {lastReport.books.pulled + lastReport.books.pushed > 0 &&
+                        ` · 书 ${lastReport.books.pulled + lastReport.books.pushed} 本`}
+                      {" · "}
+                      {lastReport.ms} ms
+                    </Row>
+                  )}
+                  {lastError && (
+                    <div className="flex items-start gap-2 text-xs text-error dark:text-error-dark pt-1">
+                      <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                      <span>
+                        {formatAgo(lastError.at)}：{lastError.message}
+                      </span>
                     </div>
                   )}
 
-                  {/* Sync button */}
                   <Button
                     variant="primary"
                     onClick={handleSync}
-                    disabled={isSyncing}
-                    className="w-full flex items-center justify-center"
+                    disabled={busy}
+                    className="w-full flex items-center justify-center mt-2"
                   >
-                    {isSyncing ? (
+                    {busy ? (
                       <>
                         <Loader2 size={16} className="animate-spin mr-2" />
-                        Syncing...
+                        同步中…
                       </>
                     ) : (
                       <>
                         <RefreshCw size={16} className="mr-2" />
-                        Sync
+                        立即同步
                       </>
                     )}
                   </Button>
                 </div>
-              )}
-            </div>
 
-            {/* Auto sync settings */}
-            {gitStatus?.is_repo && (
-              <div className="p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex flex-col gap-0.5">
-                    <span className="text-sm font-sans text-text dark:text-text-dark">
-                      自动备份
-                    </span>
-                    <span className="text-xs text-text-muted dark:text-text-muted-dark">
-                      按固定间隔自动执行同步(提交 → 拉取 → 推送)
-                    </span>
-                  </div>
-                  <Toggle
-                    checked={autoSyncEnabled}
-                    onChange={setAutoSyncEnabled}
-                    label="启用自动备份"
-                    disabled={!gitStatus.remote}
-                  />
-                </div>
-
-                <label className="flex items-center gap-2">
-                  <span className="text-xs font-sans text-text-secondary dark:text-text-secondary-dark shrink-0">
-                    同步间隔(分钟)
-                  </span>
-                  <input
-                    type="text"
-                    value={intervalInput}
-                    onChange={(e) => setIntervalInput(e.target.value)}
-                    onBlur={handleIntervalBlur}
-                    disabled={!gitStatus.remote}
-                    className="w-20 px-2 py-1 text-sm font-sans bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-md outline-none focus:border-accent dark:focus:border-accent-dark text-text dark:text-text-dark disabled:opacity-50 disabled:cursor-not-allowed"
-                  />
-                </label>
-
-                {gitStatus.remote ? (
-                  lastAutoSyncAt !== null ? (
-                    <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
-                      上次自动同步:{formatSyncTime(lastAutoSyncAt)}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
-                      自动备份尚未执行;仅在仓库有远端且有变更时才会运行。
-                    </p>
-                  )
-                ) : (
-                  <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
-                    需要先配置远端仓库(origin)才能启用自动备份。
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Sync result */}
-            {lastSyncAt !== null && (
-              <div
-                className={`p-4 rounded-md border ${
-                  lastSyncSuccess
-                    ? "bg-success/5 dark:bg-success-dark/5 border-success/20 dark:border-success-dark/20"
-                    : "bg-error/5 dark:bg-error-dark/5 border-error/20 dark:border-error-dark/20"
-                }`}
-              >
-                <div className="flex items-start gap-2">
-                  {lastSyncSuccess ? (
-                    <Check
-                      size={16}
-                      className="shrink-0 text-success dark:text-success-dark mt-0.5"
-                    />
-                  ) : (
-                    <AlertCircle
-                      size={16}
-                      className="shrink-0 text-error dark:text-error-dark mt-0.5"
-                    />
-                  )}
-                  <div className="flex flex-col gap-1">
-                    <span className="text-sm font-sans text-text dark:text-text-dark">
-                      {lastSyncMessage}
-                    </span>
-                    <span className="flex items-center gap-2 text-xs text-text-muted dark:text-text-muted-dark">
-                      <span>
-                        {formatSyncTime(lastSyncAt)} ·{" "}
-                        {lastSyncTrigger === "auto" ? "自动" : "手动"}
+                {/* Auto sync settings */}
+                <div className="p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-sm font-sans text-text dark:text-text-dark">
+                        自动同步
                       </span>
-                    </span>
-                    {lastSyncConflicts.length > 0 && (
-                      <ul className="text-xs text-error dark:text-error-dark m-0 pl-4 list-disc">
-                        {lastSyncConflicts.map((file: string, i: number) => (
-                          <li key={i}>{file}</li>
-                        ))}
-                      </ul>
-                    )}
+                      <span className="text-xs text-text-muted dark:text-text-muted-dark">
+                        启动后、改动后几秒、按固定间隔，以及退出前各同步一次
+                      </span>
+                    </div>
+                    <Toggle
+                      checked={autoEnabled}
+                      onChange={setAutoEnabled}
+                      label="启用自动同步"
+                    />
                   </div>
+
+                  <label className="flex items-center gap-2">
+                    <span className={labelClass}>间隔（分钟）</span>
+                    <input
+                      type="text"
+                      value={intervalInput}
+                      onChange={(e) => setIntervalInput(e.target.value)}
+                      onBlur={handleIntervalBlur}
+                      disabled={!autoEnabled}
+                      className="w-20 px-2 py-1 text-sm font-sans bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-md outline-none focus:border-accent dark:focus:border-accent-dark text-text dark:text-text-dark disabled:opacity-50 disabled:cursor-not-allowed"
+                    />
+                  </label>
+
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleClearToken}
+                    className="flex items-center gap-2 self-start"
+                  >
+                    <Link2Off size={14} />
+                    解除令牌
+                  </Button>
                 </div>
-              </div>
+              </>
             )}
           </section>
         </div>

@@ -12,6 +12,7 @@ import {
   remove,
 } from "@tauri-apps/plugin-fs";
 import { getAnnotationsDir } from "@/lib/bookshelf/persistence";
+import { trackWrite } from "@/lib/sync/deletions";
 import type { NoteData, HighlightData } from "./types";
 
 /**
@@ -30,6 +31,7 @@ export async function saveNotesToFile(
   notes: NoteData[]
 ): Promise<void> {
   const filePath = await getNotesFilePath(entryId);
+  await trackWrite(filePath, notes.map((n) => n.id));
   const json = JSON.stringify(notes, null, 2);
   await writeTextFile(filePath, json);
 }
@@ -63,6 +65,7 @@ export async function deleteNotesFile(entryId: string): Promise<void> {
   const filePath = await getNotesFilePath(entryId);
   const fileExists = await exists(filePath);
   if (fileExists) {
+    await trackWrite(filePath, []);
     await remove(filePath);
   }
 }
@@ -83,6 +86,7 @@ export async function saveHighlightsToFile(
   highlights: HighlightData[]
 ): Promise<void> {
   const filePath = await getHighlightsFilePath(entryId);
+  await trackWrite(filePath, highlights.map((h) => h.id));
   const json = JSON.stringify(highlights, null, 2);
   await writeTextFile(filePath, json);
 }
@@ -116,6 +120,7 @@ export async function deleteHighlightsFile(entryId: string): Promise<void> {
   const filePath = await getHighlightsFilePath(entryId);
   const fileExists = await exists(filePath);
   if (fileExists) {
+    await trackWrite(filePath, []);
     await remove(filePath);
   }
 }

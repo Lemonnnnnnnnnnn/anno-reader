@@ -48,6 +48,13 @@ export interface HighlightData {
   color: string;
   /** ISO timestamp of creation */
   createdAt: string;
+  /**
+   * ISO timestamp of last update (color change). Missing on highlights
+   * created before this field existed — treat createdAt as the timestamp then.
+   * Sync needs it: without it a colour change leaves no trace for other
+   * devices to notice.
+   */
+  updatedAt?: string;
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   remove,
 } from "@tauri-apps/plugin-fs";
 import { getProgressPath } from "@/lib/bookshelf/persistence";
+import { trackWrite } from "@/lib/sync/deletions";
 import type { ProgressData } from "./types";
 
 /**
@@ -21,6 +22,9 @@ export async function saveProgressToFile(
   progress: ProgressData
 ): Promise<void> {
   const filePath = await getProgressPath(progress.bookId);
+  // Progress autosaves on every scroll; it rides the periodic sync instead of
+  // triggering one, but its deletions still need tombstones.
+  await trackWrite(filePath, [progress.bookId], { notify: false });
   const json = JSON.stringify(progress, null, 2);
   await writeTextFile(filePath, json);
 }
@@ -54,6 +58,7 @@ export async function deleteProgressFile(entryId: string): Promise<void> {
   const filePath = await getProgressPath(entryId);
   const fileExists = await exists(filePath);
   if (fileExists) {
+    await trackWrite(filePath, [], { notify: false });
     await remove(filePath);
   }
 }

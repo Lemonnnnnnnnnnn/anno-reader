@@ -105,6 +105,9 @@ function toHighlightData(highlight: Highlight): HighlightData {
     text: highlight.text,
     color: highlight.color,
     createdAt: new Date(highlight.createdAt).toISOString(),
+    ...(highlight.updatedAt !== undefined
+      ? { updatedAt: new Date(highlight.updatedAt).toISOString() }
+      : {}),
   };
 }
 
@@ -120,6 +123,9 @@ function toStoreHighlight(data: HighlightData): Highlight {
     text: data.text,
     color: data.color,
     createdAt: new Date(data.createdAt).getTime(),
+    ...(data.updatedAt
+      ? { updatedAt: new Date(data.updatedAt).getTime() }
+      : {}),
   };
 }
 

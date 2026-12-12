@@ -15,18 +15,19 @@ import { AboutPage } from "./pages/AboutPage";
 import { PersonalizationPage } from "./pages/PersonalizationPage";
 import { useAIConfigStore } from "./stores/useAIConfigStore";
 import { useProxyConfigStore } from "./stores/useProxyConfigStore";
-import { useGitSyncStore } from "./stores/useGitSyncStore";
-import { useGitAutoSync } from "./hooks/useGitAutoSync";
+import { useSyncStore } from "./stores/useSyncStore";
+import { useSync } from "./hooks/useSync";
 import { readConfig, isDataDirValid } from "./lib/storage/config";
 
 function App() {
   const loadAIConfig = useAIConfigStore((s) => s.loadConfig);
   const loadProxyConfig = useProxyConfigStore((s) => s.loadConfig);
-  const loadGitSyncConfig = useGitSyncStore((s) => s.loadConfig);
+  const loadSyncConfig = useSyncStore((s) => s.loadConfig);
   const theme = useBookStore((s) => s.ui.theme);
 
-  // Periodic git auto-sync — mounted here so the timer lives across routes.
-  useGitAutoSync();
+  // GitHub sync (startup / interval / after local writes / on close) —
+  // mounted here so the timers live across all routes.
+  useSync();
 
   // Global config check — show DataDirSetup if no valid config
   const [configReady, setConfigReady] = useState<boolean | null>(null);
@@ -73,8 +74,8 @@ function App() {
   useEffect(() => {
     loadAIConfig();
     loadProxyConfig();
-    loadGitSyncConfig();
-  }, [loadAIConfig, loadProxyConfig, loadGitSyncConfig]);
+    loadSyncConfig();
+  }, [loadAIConfig, loadProxyConfig, loadSyncConfig]);
 
   // Loading state while checking config
   if (configReady === null) {

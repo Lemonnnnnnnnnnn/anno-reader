@@ -7,6 +7,8 @@ Minimalist EPUB reader with AI translation. Built with Tauri 2 (Rust) and React 
 - EPUB reading with chapter navigation and progress tracking
 - Annotations: highlights and notes with persistence
 - AI-powered text translation (OpenAI-compatible providers)
+- **多设备同步**：阅读进度、笔记、高亮、书架、AI 对话和 AI 配置（密钥除外）以及书文件经一个 GitHub 私有仓库同步；
+  每台设备只写自己的记录文件，按记录合并、删除也会同步，启动/改动后/退出前自动同步，令牌存在系统凭据管理器
 
 ## AI Translation
 
