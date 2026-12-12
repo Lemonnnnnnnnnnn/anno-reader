@@ -65,7 +65,7 @@ Replaced the old `git` CLI sync (deleted: `src-tauri/src/git.rs`, `lib/git/`, `u
 - **Watermark**: `state.pushedAt`; records with `u > pushedAt` are pending. First sync (`pushedAt === 0`) pushes everything — that is the seed/migration, there is no separate import step.
 - **Deletions are records** (`d=1`). Live files hold only live items, so every persistence `save*` calls `trackWrite(path, ids)` which diffs against the previous id set and records a tombstone (`sync/tombstones.ts`). Tombstones from the remote are marked `remote` and never re-pushed; kept 30 days locally.
 - **Device state** (`sync/state.ts`) lives in `appLocalDataDir/sync-state.json` — never inside the data directory.
-- **Token**: fine-grained PAT in the OS credential store via `keyring` crate (`src-tauri/src/secrets.rs`). Must point at a **private** repo; validated on save via `github_repo`.
+- **Token**: fine-grained PAT in the OS credential store via `keyring` crate (`src-tauri/src/secrets.rs`), validated against the repo on save via `github_repo`. A **public** repo is allowed after an explicit confirm dialog (`PublicRepoError` → `ask()` on the settings page): books and notes become world-readable and copyright scans may flag the repo — user's call.
 - **Triggers** (`hooks/useSync.ts`, mounted once in App): 10s after launch, every N min (default 15), 8s after any local write (`notifySync()` from `trackWrite`), and a flush on window close (Rust intercepts `CloseRequested`, emits `sync://flush-requested`, frontend syncs then invokes `shutdown_ack`; Rust exits anyway after 5s).
 - **Tests**: `sync/__tests__/engine.test.ts` runs two in-memory devices against one `FakeGitHub` — read it before touching merge semantics.
 

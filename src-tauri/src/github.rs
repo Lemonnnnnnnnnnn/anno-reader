@@ -31,6 +31,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// does: 0 = no response (offline/timeout), 409 = sha mismatch, 401/403/404
 /// = token/repo problems.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GitHubError {
     pub status: u16,
     pub message: String,
@@ -45,7 +46,12 @@ impl GitHubError {
     }
 }
 
+/// serde camelCase on purpose: Tauri converts top-level command *argument
+/// names* but not the fields of structs passed through them — without this
+/// the webview reads `default_branch` as `defaultBranch: undefined`, which
+/// broke the branch lookup and made every repo look public.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RepoInfo {
     pub name: String,
     pub default_branch: String,
@@ -53,6 +59,7 @@ pub struct RepoInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TreeInfo {
     /// path → git blob sha, blobs only
     pub files: HashMap<String, String>,
@@ -63,11 +70,17 @@ pub struct TreeInfo {
 
 #[derive(Debug, Clone, Deserialize)]
 struct ContentsResponse {
+    content: Option<ContentSha>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ContentSha {
     sha: Option<String>,
 }
 
 /// Network options the frontend supplies per call.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NetOptions {
     /// e.g. "http://127.0.0.1:7890" — the proxy page's setting.
     pub proxy: Option<String>,
@@ -312,5 +325,142 @@ async fn put_contents(
         return Err(GitHubError { status, message: describe(status, &String::from_utf8_lossy(&resp)) });
     }
     let parsed: ContentsResponse = serde_json::from_slice(&resp).map_err(|e| GitHubError::offline(e))?;
-    Ok(parsed.sha.unwrap_or_default())
+    // The engine caches the returned sha to skip future re-uploads; an empty
+    // one would make every sync rewrite the same file, so refuse rather than
+    // degrade silently.
+    parsed
+        .content
+        .and_then(|c| c.sha)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| GitHubError { status: 0, message: "GitHub 写入响应里没有返回文件 sha".to_string() })
+}
+
+#[cfg(test)]
+mod smoke {
+    //! End-to-end check of this module against the real GitHub API.
+    //!
+    //! Ignored by default; run it with a scratch private repo:
+    //!
+    //!   ANNO_SYNC_SMOKE=1 ANNO_SYNC_TOKEN=… ANNO_SYNC_REPO=owner/repo \
+    //!     cargo test --lib github::smoke -- --ignored
+    //!
+    //! It stores the token in the OS credential store first, so it also
+    //! exercises the keyring integration the commands depend on. Created
+    //! files are left in the scratch repo for inspection; clean it with the
+    //! API afterwards if you care.
+
+    use super::*;
+
+    fn smoke_env() -> Option<(String, String, String)> {
+        if std::env::var("ANNO_SYNC_SMOKE").ok()?.trim() != "1" {
+            return None;
+        }
+        let token = std::env::var("ANNO_SYNC_TOKEN").expect("ANNO_SYNC_TOKEN");
+        let repo = std::env::var("ANNO_SYNC_REPO").expect("ANNO_SYNC_REPO");
+        let (owner, name) = repo.split_once('/').expect("ANNO_SYNC_REPO as owner/repo");
+        Some((token, owner.to_string(), name.to_string()))
+    }
+
+    #[test]
+    #[ignore = "hits the real GitHub API; run explicitly with ANNO_SYNC_SMOKE=1 + ANNO_SYNC_TOKEN/REPO"]
+    fn exercises_repo_tree_get_put_409_and_binary_roundtrip() {
+        let Some((token, owner, repo)) = smoke_env() else {
+            eprintln!("skipping: ANNO_SYNC_SMOKE not set");
+            return;
+        };
+
+        // Token through the real credential store, exactly like the app.
+        tauri::async_runtime::block_on(crate::secrets::secrets_set_github_token(token.clone()))
+            .expect("store token");
+
+        let opts = NetOptions::default();
+        // Unique per run so re-runs never trip over leftovers from a
+        // previously aborted attempt.
+        let ns = format!("smoke/{}", std::process::id());
+
+        // repo info: must be a private repo the token can see
+        let info = tauri::async_runtime::block_on(github_repo(owner.clone(), repo.clone(), Some(opts.clone())))
+            .expect("repo info");
+        assert!(info.is_private, "scratch repo must be private");
+        assert!(!info.default_branch.is_empty());
+
+        // tree starts empty for this run's namespace
+        let tree = tauri::async_runtime::block_on(github_tree(owner.clone(), repo.clone(), info.default_branch.clone(), Some(opts.clone())))
+            .expect("tree");
+        assert!(!tree.files.contains_key(&format!("{ns}/hello.txt")));
+
+        // create + read back text (also covers non-ASCII through raw media type)
+        let sha = tauri::async_runtime::block_on(github_put_text(
+            owner.clone(), repo.clone(), format!("{ns}/hello.txt").into(),
+            "你好 anno-reader".into(), None, "smoke: create".into(), Some(opts.clone()),
+        ))
+        .expect("put text");
+        assert!(!sha.is_empty());
+        let text = tauri::async_runtime::block_on(github_get_text(owner.clone(), repo.clone(), format!("{ns}/hello.txt").into(), Some(opts.clone())))
+            .expect("get text");
+        assert_eq!(text.as_deref(), Some("你好 anno-reader"));
+
+        // missing file reads as None, not an error
+        let missing = tauri::async_runtime::block_on(github_get_text(owner.clone(), repo.clone(), format!("{ns}/missing.txt").into(), Some(opts.clone())))
+            .expect("get missing");
+        assert!(missing.is_none());
+
+        // stale sha must be a 409, not a silent overwrite
+        let err = tauri::async_runtime::block_on(github_put_text(
+            owner.clone(), repo.clone(), format!("{ns}/hello.txt").into(),
+            "clobber".into(), Some("deadbeef".repeat(5)), "smoke: conflict".into(), Some(opts.clone()),
+        ))
+        .expect_err("stale sha must fail");
+        assert_eq!(err.status, 409, "expected 409, got: {:?}", err);
+
+        // correct sha updates fine
+        let _ = tauri::async_runtime::block_on(github_put_text(
+            owner.clone(), repo.clone(), format!("{ns}/hello.txt").into(),
+            "updated".into(), Some(sha), "smoke: update".into(), Some(opts.clone()),
+        ))
+        .expect("update with fresh sha");
+
+        // >1 MB text via the raw media type (the default JSON media type
+        // would refuse; this is the boundary that bit notes.json-sized files)
+        let big: String = "x".repeat(1_200_000);
+        tauri::async_runtime::block_on(github_put_text(
+            owner.clone(), repo.clone(), format!("{ns}/big.txt").into(), big.clone(), None, "smoke: big".into(), Some(opts.clone()),
+        ))
+        .expect("put 1.2MB");
+        let got = tauri::async_runtime::block_on(github_get_text(owner.clone(), repo.clone(), format!("{ns}/big.txt").into(), Some(opts.clone())))
+            .expect("get 1.2MB")
+            .expect("content");
+        assert_eq!(got.len(), big.len());
+
+        // binary round-trip through local files (books-sized, ~2 MB)
+        let dir = std::env::temp_dir().join(format!("anno-sync-smoke-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("book.bin");
+        let bytes: Vec<u8> = (0..2_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&src, &bytes).unwrap();
+        tauri::async_runtime::block_on(github_put_file(
+            owner.clone(), repo.clone(), format!("{ns}/book.bin").into(),
+            src.to_string_lossy().into(), None, "smoke: binary".into(), Some(opts.clone()),
+        ))
+        .expect("put file");
+        let dest = dir.join("downloaded.bin");
+        let ok = tauri::async_runtime::block_on(github_get_binary_to_file(
+            owner.clone(), repo.clone(), format!("{ns}/book.bin").into(),
+            dest.to_string_lossy().into(), Some(opts.clone()),
+        ))
+        .expect("get binary to file");
+        assert_eq!(ok, Some(bytes.len() as u64));
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+
+        // tree now lists everything we made
+        let tree = tauri::async_runtime::block_on(github_tree(owner.clone(), repo.clone(), info.default_branch.clone(), Some(opts)))
+            .expect("tree after writes");
+        for name in ["hello.txt", "big.txt", "book.bin"] {
+            let p = format!("{ns}/{name}");
+            assert!(tree.files.contains_key(&p), "tree missing {p}");
+        }
+
+        tauri::async_runtime::block_on(crate::secrets::secrets_clear_github_token()).expect("clear token");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

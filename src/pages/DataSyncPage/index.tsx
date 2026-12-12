@@ -1,18 +1,19 @@
 /**
  * DataSyncPage component.
  *
- * Settings sub-page for the data directory and GitHub sync: save the token,
- * see sync status, sync now, manage the automatic cadence. It only displays
- * and triggers — the token lives in the OS credential store and the page
- * never sees more than its last four characters.
+ * Settings sub-page for GitHub sync: configure the repo and token, see sync
+ * status, sync now, manage the automatic cadence. It only displays and
+ * triggers — the token lives in the OS credential store and the page never
+ * sees more than its last four characters. The data directory is not a sync
+ * setting (fresh installs get a default location automatically), so it does
+ * not appear here.
  */
 
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft,
-  Folder,
   RefreshCw,
   AlertCircle,
   Loader2,
@@ -20,17 +21,8 @@ import {
   Link2Off,
 } from "lucide-react";
 import { Button, ErrorBanner } from "@/components/primitives";
-import { Toggle } from "@/components/primitives/Toggle";
-import {
-  readConfig,
-  writeConfig,
-  ensureDataSubdirs,
-  DEFAULT_CONFIG,
-  MIN_INTERVAL_MINUTES,
-  MAX_INTERVAL_MINUTES,
-} from "@/lib/storage/config";
 import { parseRepoSlug } from "@/lib/sync/github";
-import { useSyncStore } from "@/stores/useSyncStore";
+import { PublicRepoError, useSyncStore } from "@/stores/useSyncStore";
 
 const TOKEN_HELP_URL = "https://github.com/settings/personal-access-tokens/new";
 
@@ -66,20 +58,14 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 export function DataSyncPage() {
   const navigate = useNavigate();
 
-  // Data directory state
-  const [dataDir, setDataDir] = useState<string>("");
-  const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Token / repo form
   const [repoInput, setRepoInput] = useState<string>("");
   const [tokenInput, setTokenInput] = useState<string>("");
   const [saving, setSaving] = useState(false);
-  const [intervalInput, setIntervalInput] = useState<string>("");
 
   const repoSlug = useSyncStore((s) => s.repoSlug);
-  const autoEnabled = useSyncStore((s) => s.autoEnabled);
-  const intervalMinutes = useSyncStore((s) => s.intervalMinutes);
   const configured = useSyncStore((s) => s.configured);
   const hint = useSyncStore((s) => s.hint);
   const device = useSyncStore((s) => s.device);
@@ -89,58 +75,13 @@ export function DataSyncPage() {
   const lastReport = useSyncStore((s) => s.lastReport);
   const lastError = useSyncStore((s) => s.lastError);
   const setRepoSlug = useSyncStore((s) => s.setRepoSlug);
-  const setAutoEnabled = useSyncStore((s) => s.setAutoEnabled);
-  const setIntervalMinutes = useSyncStore((s) => s.setIntervalMinutes);
   const saveToken = useSyncStore((s) => s.saveToken);
   const clearToken = useSyncStore((s) => s.clearToken);
   const runSync = useSyncStore((s) => s.runSync);
 
   useEffect(() => {
     setRepoInput(repoSlug);
-    setIntervalInput(String(intervalMinutes));
-  }, [repoSlug, intervalMinutes]);
-
-  // Load current config
-  useEffect(() => {
-    readConfig().then((config) => {
-      if (config) setDataDir(config.dataDir);
-    });
-  }, []);
-
-  // Switch data directory
-  const handleSwitchDir = useCallback(async () => {
-    setSwitching(true);
-    setError(null);
-
-    try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
-        title: "Select Data Directory",
-      });
-
-      if (!selected || typeof selected !== "string") {
-        setSwitching(false);
-        return;
-      }
-
-      const config = await readConfig();
-      if (config) {
-        await writeConfig({ ...config, dataDir: selected });
-      } else {
-        await writeConfig({ ...DEFAULT_CONFIG, dataDir: selected });
-      }
-      await ensureDataSubdirs(selected);
-
-      // Reload the page to apply new data dir
-      window.location.reload();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to switch directory",
-      );
-      setSwitching(false);
-    }
-  }, []);
+  }, [repoSlug]);
 
   // Commit the repo slug when the field is blurred; an invalid value reverts.
   const handleRepoBlur = useCallback(() => {
@@ -163,7 +104,25 @@ export function DataSyncPage() {
       await saveToken(tokenInput);
       setTokenInput("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "令牌保存失败");
+      if (err instanceof PublicRepoError) {
+        // Not a failure — a decision. Warn plainly; continuing is allowed.
+        const proceed = await ask(
+          `${err.message}\n\n确定要同步到这个公开仓库吗？`,
+          { title: "公开仓库", kind: "warning" },
+        );
+        if (proceed) {
+          try {
+            await saveToken(tokenInput, true);
+            setTokenInput("");
+          } catch (retryErr) {
+            setError(retryErr instanceof Error ? retryErr.message : "令牌保存失败");
+          }
+        } else {
+          setError("已取消：请把仓库改成私有后重试");
+        }
+      } else {
+        setError(err instanceof Error ? err.message : "令牌保存失败");
+      }
     } finally {
       setSaving(false);
     }
@@ -185,21 +144,6 @@ export function DataSyncPage() {
       setError(useSyncStore.getState().lastError?.message ?? "同步失败");
     }
   }, [runSync]);
-
-  // Commit the interval field on blur; invalid input reverts to the
-  // persisted value.
-  const handleIntervalBlur = useCallback(() => {
-    const parsed = Number.parseInt(intervalInput, 10);
-    if (
-      Number.isInteger(parsed) &&
-      parsed >= MIN_INTERVAL_MINUTES &&
-      parsed <= MAX_INTERVAL_MINUTES
-    ) {
-      if (parsed !== intervalMinutes) setIntervalMinutes(parsed);
-    } else {
-      setIntervalInput(String(intervalMinutes));
-    }
-  }, [intervalInput, intervalMinutes, setIntervalMinutes]);
 
   const slugValid = parseRepoSlug(repoInput) !== null;
   const canSave = slugValid && tokenInput.trim().length > 0 && !saving;
@@ -227,35 +171,6 @@ export function DataSyncPage() {
         <div className="max-w-[600px] mx-auto flex flex-col gap-8">
           {/* Error banner */}
           {error && <ErrorBanner message={error} />}
-
-          {/* Data Directory Section */}
-          <section className="flex flex-col gap-4">
-            <h2 className="text-sm font-semibold text-text-secondary dark:text-text-secondary-dark uppercase tracking-wider m-0">
-              Data Directory
-            </h2>
-
-            <div className="flex items-center gap-3 p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md">
-              <Folder
-                size={20}
-                className="shrink-0 text-text-muted dark:text-text-muted-dark"
-              />
-              <span className="flex-1 text-sm font-sans truncate text-text dark:text-text-dark">
-                {dataDir || "Not configured"}
-              </span>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={handleSwitchDir}
-                disabled={switching}
-              >
-                {switching ? "Switching..." : "Switch"}
-              </Button>
-            </div>
-
-            <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
-              Switching will reload the application with the new data directory.
-            </p>
-          </section>
 
           {/* GitHub Sync Section */}
           <section className="flex flex-col gap-4">
@@ -362,65 +277,36 @@ export function DataSyncPage() {
                     </div>
                   )}
 
-                  <Button
-                    variant="primary"
-                    onClick={handleSync}
-                    disabled={busy}
-                    className="w-full flex items-center justify-center mt-2"
-                  >
-                    {busy ? (
-                      <>
-                        <Loader2 size={16} className="animate-spin mr-2" />
-                        同步中…
-                      </>
-                    ) : (
-                      <>
-                        <RefreshCw size={16} className="mr-2" />
-                        立即同步
-                      </>
-                    )}
-                  </Button>
-                </div>
-
-                {/* Auto sync settings */}
-                <div className="p-4 bg-surface dark:bg-surface-dark border border-border dark:border-border-dark rounded-md flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-sm font-sans text-text dark:text-text-dark">
-                        自动同步
-                      </span>
-                      <span className="text-xs text-text-muted dark:text-text-muted-dark">
-                        启动后、改动后几秒、按固定间隔，以及退出前各同步一次
-                      </span>
-                    </div>
-                    <Toggle
-                      checked={autoEnabled}
-                      onChange={setAutoEnabled}
-                      label="启用自动同步"
-                    />
+                  <div className="flex items-center gap-2 mt-2">
+                    <Button
+                      variant="primary"
+                      onClick={handleSync}
+                      disabled={busy}
+                      className="flex-1 flex items-center justify-center"
+                    >
+                      {busy ? (
+                        <>
+                          <Loader2 size={16} className="animate-spin mr-2" />
+                          同步中…
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw size={16} className="mr-2" />
+                          立即同步
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleClearToken}
+                      className="flex items-center gap-2 shrink-0"
+                      aria-label="解除令牌"
+                    >
+                      <Link2Off size={14} />
+                      解除令牌
+                    </Button>
                   </div>
-
-                  <label className="flex items-center gap-2">
-                    <span className={labelClass}>间隔（分钟）</span>
-                    <input
-                      type="text"
-                      value={intervalInput}
-                      onChange={(e) => setIntervalInput(e.target.value)}
-                      onBlur={handleIntervalBlur}
-                      disabled={!autoEnabled}
-                      className="w-20 px-2 py-1 text-sm font-sans bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-md outline-none focus:border-accent dark:focus:border-accent-dark text-text dark:text-text-dark disabled:opacity-50 disabled:cursor-not-allowed"
-                    />
-                  </label>
-
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={handleClearToken}
-                    className="flex items-center gap-2 self-start"
-                  >
-                    <Link2Off size={14} />
-                    解除令牌
-                  </Button>
                 </div>
               </>
             )}

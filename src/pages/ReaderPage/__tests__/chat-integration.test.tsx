@@ -153,9 +153,6 @@ vi.mock("@/components/DictionaryDrawer", () => ({
   },
 }));
 
-vi.mock("@/components/DataDirSetup", () => ({
-  DataDirSetup: () => "<div>DataDirSetup</div>",
-}));
 
 // ---------------------------------------------------------------------------
 // Helpers

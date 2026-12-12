@@ -47,4 +47,12 @@ describe("capabilities/default.json", () => {
     // falls back to reading the original file.
     expect(scopedPermission("fs:allow-copy-file")?.allow).toEqual([{ path: "**" }]);
   });
+
+  it("grants fs:allow-read-dir an unrestricted path scope", () => {
+    // The sync engine enumerates entries/{bookId} under the user-selected
+    // data directory (lib/sync local scan). The git-based sync never listed
+    // directories, so this grant did not exist and the first sync failed
+    // with "forbidden path … not allowed on the scope for allow-read-dir".
+    expect(scopedPermission("fs:allow-read-dir")?.allow).toEqual([{ path: "**" }]);
+  });
 });

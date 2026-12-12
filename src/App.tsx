@@ -1,9 +1,8 @@
 import "./App.css";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { DataDirSetup } from "./components/DataDirSetup";
 import { useBookStore } from "./stores/useBookStore";
 import { BookshelfPage } from "./pages/BookshelfPage";
 import { ReaderPage } from "./pages/ReaderPage";
@@ -17,7 +16,7 @@ import { useAIConfigStore } from "./stores/useAIConfigStore";
 import { useProxyConfigStore } from "./stores/useProxyConfigStore";
 import { useSyncStore } from "./stores/useSyncStore";
 import { useSync } from "./hooks/useSync";
-import { readConfig, isDataDirValid } from "./lib/storage/config";
+import { bootstrapDataDir } from "./lib/storage/config";
 
 function App() {
   const loadAIConfig = useAIConfigStore((s) => s.loadConfig);
@@ -29,46 +28,29 @@ function App() {
   // mounted here so the timers live across all routes.
   useSync();
 
-  // Global config check — show DataDirSetup if no valid config
+  // Bootstraps the data directory: fresh installs get `<appLocalDataDir>/library`
+  // with no prompt; an existing config keeps its own path (recreated if missing).
   const [configReady, setConfigReady] = useState<boolean | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
     async function checkConfig() {
       try {
-        const config = await readConfig();
-        if (cancelled) return;
-
-        if (!config) {
+        await bootstrapDataDir();
+        if (!cancelled) setConfigReady(true);
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Failed to bootstrap data directory:", err);
+          setBootError(err instanceof Error ? err.message : String(err));
           setConfigReady(false);
-          return;
         }
-
-        const valid = await isDataDirValid(config.dataDir);
-        if (cancelled) return;
-
-        setConfigReady(valid);
-      } catch {
-        if (!cancelled) setConfigReady(false);
       }
     }
 
     checkConfig();
     return () => { cancelled = true; };
-  }, []);
-
-  const handleConfigComplete = useCallback(async () => {
-    try {
-      const config = await readConfig();
-      if (config && (await isDataDirValid(config.dataDir))) {
-        setConfigReady(true);
-      } else {
-        setConfigReady(false);
-      }
-    } catch {
-      setConfigReady(false);
-    }
   }, []);
 
   useEffect(() => {
@@ -86,9 +68,22 @@ function App() {
     );
   }
 
-  // No valid config — show DataDirSetup
-  if (!configReady) {
-    return <DataDirSetup onComplete={handleConfigComplete} />;
+  // Data directory could not be created (e.g. the configured volume is
+  // unplugged) — say so instead of an empty shell.
+  if (bootError) {
+    return (
+      <div className="flex items-center justify-center h-screen w-screen bg-bg dark:bg-bg-dark text-text dark:text-text-dark font-serif">
+        <div className="flex flex-col items-center gap-3 max-w-[420px] p-8 text-center">
+          <h1 className="text-lg font-semibold m-0">数据目录不可用</h1>
+          <p className="text-sm text-text-secondary dark:text-text-secondary-dark m-0 break-all">
+            {bootError}
+          </p>
+          <p className="text-xs text-text-muted dark:text-text-muted-dark m-0">
+            如果数据目录在移动硬盘或网络盘上，请先接好它再重启应用。
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (

@@ -150,6 +150,34 @@ export async function isDataDirValid(dataDir: string): Promise<boolean> {
 }
 
 /**
+ * Make sure a data directory exists, so the app never needs a first-run
+ * picker (parity with Chronus, where data just lives under the app dir).
+ *
+ * - No config yet (fresh install): use `<appLocalDataDir>/library`, write
+ *   the config, done. The user never sees a prompt.
+ * - Config exists but the directory is gone: recreate it and keep pointing
+ *   at the same path — books on an unplugged drive must not be silently
+ *   "migrated" to an empty default; recreating the path is the least
+ *   surprising recovery.
+ *
+ * @returns The data directory in use.
+ * @throws When the directory cannot be created (e.g. volume missing).
+ */
+export async function bootstrapDataDir(): Promise<string> {
+  const config = await readConfig();
+  if (config && (await isDataDirValid(config.dataDir))) {
+    return config.dataDir;
+  }
+  const dataDir = config?.dataDir ?? `${await appLocalDataDir()}/library`;
+  await mkdir(dataDir, { recursive: true });
+  await ensureDataSubdirs(dataDir);
+  if (!config) {
+    await writeConfig({ ...DEFAULT_CONFIG, dataDir });
+  }
+  return dataDir;
+}
+
+/**
  * Create required subdirectories within the data directory.
  *
  * Creates: progress/, notes/, highlights/

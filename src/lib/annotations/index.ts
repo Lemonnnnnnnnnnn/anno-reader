@@ -66,7 +66,11 @@ function toNoteData(note: Note): NoteData {
     content: note.content,
     starred: note.starred === true,
     createdAt: new Date(note.createdAt).toISOString(),
-    updatedAt: new Date().toISOString(),
+    // The note's own edit time — NOT "now". Re-saving the file must not
+    // rewrite every note's updatedAt: sync merges per note by this field,
+    // and a whole-file restamp made every note look newer than any real
+    // edit on another device.
+    updatedAt: new Date(note.updatedAt ?? note.createdAt).toISOString(),
   };
 }
 
@@ -83,6 +87,9 @@ function toStoreNote(data: NoteData): Note {
     content: data.content,
     starred: data.starred === true,
     createdAt: new Date(data.createdAt).getTime(),
+    // Old files have no updatedAt (the field used to be stamped fresh on
+    // every save and dropped here); createdAt is the honest fallback.
+    ...(data.updatedAt ? { updatedAt: new Date(data.updatedAt).getTime() } : {}),
   };
 }
 
@@ -191,6 +198,7 @@ export async function createNote(
     bookId,
     chapterHref,
     cfiRange,
+    updatedAt: now,
     text,
     content,
     createdAt: now,
@@ -243,7 +251,7 @@ export async function updateNote(
 export async function setNoteStarred(noteId: string, starred: boolean, bookId: string): Promise<void> {
   const note = useBookStore.getState().notes.find(n => n.id === noteId && n.bookId === bookId);
   if (!note) return;
-  useBookStore.setState(state => ({ notes: state.notes.map(n => n.id === noteId && n.bookId === bookId ? { ...n, starred } : n) }));
+  useBookStore.setState(state => ({ notes: state.notes.map(n => n.id === noteId && n.bookId === bookId ? { ...n, starred, updatedAt: Date.now() } : n) }));
   try {
     await persistNotes(bookId);
   } catch (error) {

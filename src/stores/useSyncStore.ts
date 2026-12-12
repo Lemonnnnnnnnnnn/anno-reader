@@ -58,7 +58,7 @@ export interface SyncStore {
 
   loadConfig: () => Promise<void>;
   /** Validate the token against the repo (must be private), store it, sync once. */
-  saveToken: (token: string) => Promise<void>;
+  saveToken: (token: string, allowPublic?: boolean) => Promise<void>;
   clearToken: () => Promise<void>;
   runSync: (trigger: SyncTrigger) => Promise<SyncReport | null>;
 }
@@ -79,6 +79,18 @@ function persistAfterSet(get: () => SyncStore) {
       },
     });
   })().catch((err) => console.error("[sync] failed to persist settings:", err));
+}
+
+/**
+ * Thrown when the repo answers but reports itself public. The page offers a
+ * confirm-to-continue: public means books and notes are world-readable and
+ * copyright scans may flag the repo, but it is the user's call.
+ */
+export class PublicRepoError extends GitHubError {
+  constructor(name: string) {
+    super(0, `${name} 是公开仓库：书文件和阅读记录会公开可见，版权内容还可能被 GitHub 下架`);
+    this.name = "PublicRepoError";
+  }
 }
 
 function describe(err: unknown): string {
@@ -179,7 +191,7 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
     }
   },
 
-  saveToken: async (token) => {
+  saveToken: async (token, allowPublic = false) => {
     const trimmed = token.trim();
     if (!validTokenShape(trimmed)) {
       throw new GitHubError(0, "令牌的格式不对：它应该是一串字母、数字、下划线和短横线");
@@ -189,16 +201,20 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
       throw new GitHubError(0, "请先填写数据仓库（owner/repo）");
     }
     // The HTTP layer reads the token from the credential store, so it has to
-    // be in there to be validated. If it cannot read the repo, or the repo
-    // is public, it is removed again and never reported as configured.
+    // be in there to be validated. If it cannot read the repo the token is
+    // removed again and never reported as configured.
     await setGitHubToken(trimmed);
     try {
       const repo = await createGitHub({ owner: slug.owner, repo: slug.repo, net: netOptions() }).repo();
-      if (!repo.isPrivate) {
-        throw new GitHubError(0, `${repo.name} 是公开仓库。阅读记录只能放在私有仓库里，请先把它改成私有`);
+      if (!repo.isPrivate && !allowPublic) {
+        throw new PublicRepoError(repo.name);
       }
     } catch (err) {
-      await clearGitHubToken().catch(() => {});
+      // The public-repo case keeps the token: the user is mid-decision and
+      // confirming should not require re-pasting it.
+      if (!(err instanceof PublicRepoError)) {
+        await clearGitHubToken().catch(() => {});
+      }
       throw err;
     }
     set({ configured: true, hint: `····${trimmed.slice(-4)}`, lastError: null });

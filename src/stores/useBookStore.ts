@@ -43,6 +43,14 @@ export interface Note {
   content: string;
   starred?: boolean;
   createdAt: number;
+  /**
+   * Epoch ms of the last edit. Absent on notes loaded from files written by
+   * older builds — those fall back to createdAt. This is what sync merges
+   * notes by, so an edit must stamp it and a re-save must NOT: stamping the
+   * whole file on every save made every note look "edited now" (all 654 of
+   * one book's notes shared a single millisecond in the backup repo).
+   */
+  updatedAt?: number;
 }
 
 export interface Highlight {
@@ -186,7 +194,7 @@ export const useBookStore = create<BookStore>((set) => ({
   updateNote: (noteId, content) =>
     set((state) => ({
       notes: state.notes.map((n) =>
-        n.id === noteId ? { ...n, content } : n
+        n.id === noteId ? { ...n, content, updatedAt: Date.now() } : n
       ),
     })),
 
